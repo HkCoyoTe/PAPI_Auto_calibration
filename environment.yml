@@ -1,0 +1,11 @@
+name: papi_fusion_ml
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - ultralytics
+      - opencv-python
+      - numpy
+      - matplotlib
+      - pandas
+      - tensorflow
