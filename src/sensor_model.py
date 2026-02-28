@@ -2,14 +2,16 @@
 import os
 import numpy as np
 import pandas as pd
+import joblib
 from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
 from tensorflow.keras import layers, models
+from tensorflow.keras.losses import BinaryCrossentropy
 
 
 # CONFIG
 NUM_SAMPLES = 5000
-SEQUENCE_LENGTH = 10
+SEQUENCE_LENGTH = 30
 EPOCHS = 30
 BATCH_SIZE = 32
 CSV_PATH = "data/sensor/imu_synthetic_data_enhanced.csv"
@@ -35,8 +37,7 @@ def generate_imu_csv(csv_path=CSV_PATH, num_samples=NUM_SAMPLES):
     np.random.seed(42)
     regime = np.zeros(num_samples, dtype=int)
     block_size = 1000
-    for i in range(num_samples):
-        regime[i] = (i // block_size) % 2
+    regime = np.random.choice([0, 1], size=num_samples, p=[0.5, 0.5])
 
     pitch_rw_sigma = np.where(regime == 0, 0.02, 0.08)
     roll_rw_sigma  = np.where(regime == 0, 0.02, 0.08)
@@ -81,6 +82,10 @@ def generate_imu_csv(csv_path=CSV_PATH, num_samples=NUM_SAMPLES):
     feature_combination = tilt * 1.5 + 0.3 * pitch + 0.4 * roll
     decision = (feature_combination > adaptive_threshold).astype(int)
 
+    # Inject label noise
+    noise_mask = np.random.rand(num_samples) < 0.05
+    decision[noise_mask] = 1 - decision[noise_mask]
+
     df = pd.DataFrame({
         "pitch": pitch,
         "roll": roll,
@@ -105,7 +110,7 @@ def build_lstm(seq_length=SEQUENCE_LENGTH):
         layers.Dense(64, activation="relu"),
         layers.Dense(1, activation="sigmoid")
     ], name="imu_sequential_lstm")
-    model.compile(optimizer="adam", loss="binary_crossentropy", metrics=["accuracy"])
+    model.compile(optimizer="adam",  loss=BinaryCrossentropy(label_smoothing=0.1), metrics=["accuracy"])
     return model
 
 def train_from_csv(csv_path=CSV_PATH, save_path=SAVED_MODEL_PATH, epochs=EPOCHS, batch_size=BATCH_SIZE):
@@ -114,9 +119,10 @@ def train_from_csv(csv_path=CSV_PATH, save_path=SAVED_MODEL_PATH, epochs=EPOCHS,
     y = df["ground_truth_decision"].values.astype(int)
     scaler = StandardScaler()
     X_norm = scaler.fit_transform(X)
+    joblib.dump(scaler, "models/imu_scaler.save")
     X_seq, y_seq = create_sequences(X_norm, y, SEQUENCE_LENGTH)
 
-    X_train, X_test, y_train, y_test = train_test_split(X_seq, y_seq, test_size=(1-TRAIN_SPLIT), shuffle=False)
+    X_train, X_test, y_train, y_test = train_test_split(X_seq, y_seq, test_size=(1-TRAIN_SPLIT), shuffle=True)
     model = build_lstm()
     print("[sensor_model] Training LSTM...")
     model.fit(X_train, y_train, epochs=epochs, batch_size=batch_size, validation_data=(X_test, y_test), verbose=1)
@@ -131,11 +137,31 @@ def train_from_csv(csv_path=CSV_PATH, save_path=SAVED_MODEL_PATH, epochs=EPOCHS,
 def prepare_last_sequence(csv_path):
     df = pd.read_csv(csv_path)
     X = df[['pitch', 'roll', 'tilt']].values
-    scaler = StandardScaler()
-    X_norm = scaler.fit_transform(X)
+    scaler = joblib.load("models/imu_scaler.save")
+    X_norm = scaler.transform(X)
     seq = X_norm[-SEQUENCE_LENGTH:]          # (10, 3)
     seq = np.expand_dims(seq, axis=0)        # (1, 10, 3)
-    return seq
+    latest_tilt=float(df["tilt"].iloc[-1])
+    return seq, latest_tilt
+    
+# ---------- NEW: numerical calibration computation ----------
+def compute_calibration_from_sensor(csv_path, ideal_angle=3.0):
+    """
+    Reads the latest tilt value and computes:
+        delta_angle = ideal_angle - current_tilt
+    Returns (current_tilt, delta_angle)
+    """
+
+    df = pd.read_csv(csv_path)
+
+    if "tilt" not in df.columns:
+        raise ValueError("Column 'tilt' not found in sensor CSV")
+
+    current_tilt = float(df["tilt"].iloc[-1])
+
+    delta_angle = ideal_angle - current_tilt
+
+    return current_tilt, delta_angle
 
 
 def load_sensor_model(path=SAVED_MODEL_PATH):
@@ -145,8 +171,27 @@ def load_sensor_model(path=SAVED_MODEL_PATH):
 
 def predict_sensor_prob(model, sequence):
     p = model.predict(sequence, verbose=0)[0][0]
-    p = max(0.05, min(p, 0.95))
+    p = max(0.05, min(p, 0.9))
     return float(p)
+
+# ---------- NEW: numerical calibration computation ----------
+def compute_calibration_from_sensor(csv_path, ideal_angle=3.0):
+    """
+    Reads the latest tilt value and computes:
+        delta_angle = ideal_angle - current_tilt
+    Returns (current_tilt, delta_angle)
+    """
+
+    df = pd.read_csv(csv_path)
+
+    if "tilt" not in df.columns:
+        raise ValueError("Column 'tilt' not found in sensor CSV")
+
+    current_tilt = float(df["tilt"].iloc[-1])
+
+    delta_angle = np.clip(ideal_angle - current_tilt,-2.0,2.0)
+
+    return current_tilt, delta_angle
 
 # ---------- quick CLI ----------
 if __name__ == "__main__":

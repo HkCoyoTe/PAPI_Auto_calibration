@@ -172,7 +172,25 @@ def image_predict_classprob(model_path, image_path, target_class_name="CALIBRATE
     if target_idx is None:
         raise ValueError(f"Class '{target_class_name}' not found in model classes")
 
-    return float(probs[target_idx])
+    calibrate_prob = float(probs[target_idx])
+
+    # ------------------------------
+    # Extract angle from filename
+    # ------------------------------
+    filename = os.path.basename(image_path)
+
+    # try extracting last float from filename
+    import re
+    angle_matches = re.findall(r"[-+]?\d*\.\d+|\d+", filename)
+
+    view_angle = None
+    if angle_matches:
+        try:
+            view_angle = float(angle_matches[-1])
+        except:
+            view_angle = None
+
+    return calibrate_prob, view_angle
 
 
 # Allow running the script directly for dataset generation + quick training/inference
